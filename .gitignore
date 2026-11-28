@@ -19,3 +19,6 @@ data/
 .DS_Store
 Thumbs.db
 *.log
+
+# Temporary browser profiles used when capturing screenshots
+**/_chrome/

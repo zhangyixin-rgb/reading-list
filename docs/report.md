@@ -7,7 +7,7 @@
 **Author:** Zhang Yixin  
 **Student ID:** 202583930036  
 **Repository:** https://github.com/zhangyixin-rgb/reading-list  
-**Version assessed:** `v1.1.1`  
+**Version assessed:** `v1.1.2`  
 **Date:** 28 November 2026
 
 ---
@@ -318,7 +318,7 @@ environment problems as they happened.
 
 ## 5. Results
 
-Measured on a clean build (`./gradlew clean build`, no build cache):
+Measured on a clean build (`./gradlew clean build`):
 
 | Measure | Result |
 | --- | --- |
@@ -326,7 +326,11 @@ Measured on a clean build (`./gradlew clean build`, no build cache):
 | Line coverage | 403 of 434 lines (92.9%) |
 | Branch coverage | 183 of 238 branches (76.9%) |
 | Detekt findings | 0 |
-| Build | `BUILD SUCCESSFUL` in 28 s |
+| Build | `BUILD SUCCESSFUL` in 1 m 24 s (5 tasks executed, 6 restored from the local build cache) |
+
+The local build cache was warm on this machine, so compilation and test outputs
+were restored rather than recomputed; the CI run below has no such cache and
+therefore does compile and test from scratch.
 
 The same build ran on a GitHub-hosted Ubuntu runner with JDK 21, where there is no
 local Gradle installation and no seeded cache: the wrapper downloaded the
@@ -349,22 +353,57 @@ Coverage by package:
 | `storage` | 35/46 (76.1%) | 4/4 (100%) |
 | `Main.kt` (wiring) | 0/8 (0%) | 0/6 (0%) |
 
-The build output that produces those figures:
+The build output that produces those figures, taken from the terminal:
 
 ```
-$ ./gradlew clean build
-> Task :compileKotlin
+PS D:\Projects\ca1> .\gradlew clean build --console=plain
+...
 > Task :detekt
-> Task :compileTestKotlin
 > Task :test
-> Task :jacocoTestReport
 > Task :jacocoTestCoverageVerification
+> Task :jacocoTestReport
 > Task :check
 > Task :build
 
-BUILD SUCCESSFUL in 28s
-9 actionable tasks: 9 executed
+BUILD SUCCESSFUL in 1m 24s
+11 actionable tasks: 5 executed, 6 from cache
 ```
+
+### 5.1 Evidence from the build
+
+The three figures below are screenshots of the HTML reports that the build writes,
+not numbers copied into a document by hand.
+
+![Figure 1](figures/01-build.png)
+
+*Figure 1. `./gradlew clean build` finishing with `BUILD SUCCESSFUL`; the coverage verification and the analysis run inside `check`.*
+
+![Figure 2](figures/02-tests.png)
+
+*Figure 2. JUnit results: 66 tests, 0 failures, none ignored.*
+
+![Figure 3](figures/03-coverage.png)
+
+*Figure 3. JaCoCo by package: 97% of domain lines and 97% of cli lines covered; the uncovered lines are the eight-line wiring function and the defensive storage catches.*
+
+![Figure 4](figures/04-detekt.png)
+
+*Figure 4. Detekt: a total of 0 findings, so `check` passes with `maxIssues: 0`.*
+
+### 5.2 Evidence from the repository
+
+![Figure 5](figures/05-prs.png)
+
+*Figure 5. Four pull requests merged into `main`, each from a separate feature branch.*
+
+![Figure 6](figures/06-actions.png)
+
+*Figure 6. Workflow runs on `main`. Run 1 failed because of the upper-case checksum described in Problem 5; runs 2 and 3 are green.*
+
+The HTML reports behind these figures are written to `build/reports/` by the
+build itself: `tests/test/index.html`, `jacoco/test/html/index.html` and
+`detekt/detekt.html`. They are not committed, because build outputs do not belong
+in the repository; anyone can regenerate them with `./gradlew build`.
 
 ## 6. Problems and resolutions
 
