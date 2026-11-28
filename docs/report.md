@@ -7,7 +7,7 @@
 **Author:** Zhang Yixin  
 **Student ID:** 202583930036  
 **Repository:** https://github.com/zhangyixin-rgb/reading-list  
-**Version assessed:** `v1.1.2`  
+**Version assessed:** `v1.1.3`  
 **Date:** 28 November 2026
 
 ---
@@ -318,7 +318,8 @@ environment problems as they happened.
 
 ## 5. Results
 
-Measured on a clean build (`./gradlew clean build`):
+Measured on a clean build with the build cache disabled (`./gradlew clean build
+--no-build-cache`), so every task ran:
 
 | Measure | Result |
 | --- | --- |
@@ -326,11 +327,7 @@ Measured on a clean build (`./gradlew clean build`):
 | Line coverage | 403 of 434 lines (92.9%) |
 | Branch coverage | 183 of 238 branches (76.9%) |
 | Detekt findings | 0 |
-| Build | `BUILD SUCCESSFUL` in 1 m 24 s (5 tasks executed, 6 restored from the local build cache) |
-
-The local build cache was warm on this machine, so compilation and test outputs
-were restored rather than recomputed; the CI run below has no such cache and
-therefore does compile and test from scratch.
+| Build | `BUILD SUCCESSFUL` in 39 s (11 tasks executed, none from cache) |
 
 The same build ran on a GitHub-hosted Ubuntu runner with JDK 21, where there is no
 local Gradle installation and no seeded cache: the wrapper downloaded the
@@ -356,27 +353,29 @@ Coverage by package:
 The build output that produces those figures, taken from the terminal:
 
 ```
-PS D:\Projects\ca1> .\gradlew clean build --console=plain
-...
+PS D:\Projects\ca1> .\gradlew clean build --no-build-cache --console=plain
+> Task :clean
 > Task :detekt
+> Task :compileKotlin
+> Task :compileTestKotlin
 > Task :test
 > Task :jacocoTestCoverageVerification
 > Task :jacocoTestReport
 > Task :check
 > Task :build
 
-BUILD SUCCESSFUL in 1m 24s
-11 actionable tasks: 5 executed, 6 from cache
+BUILD SUCCESSFUL in 39s
+11 actionable tasks: 11 executed
 ```
 
 ### 5.1 Evidence from the build
 
-The three figures below are screenshots of the HTML reports that the build writes,
-not numbers copied into a document by hand.
+The figures below are screenshots of the terminal and of the HTML reports the
+build writes, not numbers copied into a document by hand.
 
 ![Figure 1](figures/01-build.png)
 
-*Figure 1. `./gradlew clean build` finishing with `BUILD SUCCESSFUL`; the coverage verification and the analysis run inside `check`.*
+*Figure 1. `./gradlew clean build --no-build-cache` finishing with `BUILD SUCCESSFUL`; all eleven tasks executed, including the coverage gate and the analysis.*
 
 ![Figure 2](figures/02-tests.png)
 
