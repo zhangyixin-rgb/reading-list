@@ -7,8 +7,8 @@
 **Author:** Zhang Yixin  
 **Student ID:** 202583930036  
 **Repository:** https://github.com/zhangyixin-rgb/reading-list  
-**Version assessed:** `v1.1.3`  
-**Date:** 28 November 2026
+**Version assessed:** `v1.2.0`  
+**Date:** 8 December 2026
 
 ---
 
@@ -28,25 +28,28 @@ Appendix A — Example session
 
 Appendix B — Demonstration checklist
 
+Appendix C — Development record
+
 Statement on the use of tools
 
 ---
 
 ## 1. Summary
 
-The assignment asked for a small but non-trivial command-line application in
-Kotlin, delivered through a repository that shows a professional workflow rather
-than a single upload of finished code. This report describes what was built, the
-toolchain around it, the evidence that the toolchain works, and what the toolchain
-changed about the way the work was done.
+I built a command-line reading-list manager in Kotlin. The brief asks for a small
+application but a professional toolchain around it, and a list of books is just
+large enough to need real decisions — ordering, duplicate detection, persistence —
+without turning the report into a description of a framework.
 
-The result is a reading-list manager: books move through three states
-(`to-read`, `reading`, `finished`), a rating belongs to a finished book, and two
-commands answer the questions a reader actually has — what to read next, and how
-the reading is going. The project builds reproducibly from a clean clone, runs 66
-automated tests with 92.9% line coverage, enforces coverage and static analysis as
-build gates, and runs the same build on every push through continuous
-integration.
+Books move from `to-read` to `reading` to `finished`. A rating can only belong to
+a finished book, `next` answers "what should I read", and `stats` answers "how is
+it going". The repository builds from a clean clone with the committed wrapper,
+runs 66 tests at 92.9% line coverage, refuses to pass when coverage drops or
+detekt reports anything, and runs the same build on a GitHub runner on every push.
+
+The rest of the report is about why those choices were made, what the numbers
+actually prove, and the four environment faults that turned a working build into
+a failing one before they were fixed.
 
 ## 2. Scope and traceability
 
@@ -68,28 +71,13 @@ can be read alongside the repository rather than instead of it.
 
 ### 3.1 Layering
 
-```
-        +--------------------------------------------------+
-        |  cli                                             |
-        |  ArgParser -> Command -> App -> Appendable out   |
-        +-------------------------+------------------------+
-                                  |
-                                  v
-        +--------------------------------------------------+
-        |  domain                                          |
-        |  ReadingList (rules + three indexes), Book,      |
-        |  ReadingStatus, SortOrder, DomainError           |
-        +-------------------------+------------------------+
-                                  ^
-                                  |
-        +--------------------------------------------------+
-        |  storage                                         |
-        |  ReadingListRepository <- JsonFileRepository     |
-        +-------------------------+------------------------+
-                                  |
-                                  v
-                         library.json (atomic replace)
-```
+![Figure 1](figures/00-architecture.png)
+
+*Figure 1. Three packages and the direction of the dependencies between them; the only I/O is the console at the top and the library file at the bottom.*
+
+The point of the picture is the direction of the arrows: `cli` knows about
+`domain`, `storage` implements an interface that `domain` declares, and `domain`
+knows about neither the console nor the file format.
 
 | Package | Responsibility | Depends on |
 | --- | --- | --- |
@@ -142,10 +130,14 @@ the rule.
 
 ### 3.4 Three indexes, three jobs
 
+![Figure 2](figures/00-indexes.png)
+
+*Figure 2. What each index is for. All three are written by the same two private methods, so no command can update one and leave another stale.*
+
 | Structure | Purpose | Why not a plain list |
 | --- | --- | --- |
 | `LinkedHashMap<String, Book>` | Primary store | O(1) lookup by id, and insertion order gives `list` a stable default order |
-| `TreeMap<String, Set<String>>`, case-insensitive | Author to book ids | `list --author` and `authors()` are already sorted; no sort per call |
+| `TreeMap<String, LinkedHashSet<String>>`, case-insensitive | Author to book ids | `list --author` and `authors()` are already sorted; no sort per call |
 | `TreeSet<Book>`, ordered by date added | Unread queue | `next` takes the head of the queue instead of scanning and sorting the library |
 
 The rejected alternative was a single list filtered and sorted in each command.
@@ -250,14 +242,38 @@ static-analysis gate are part of what CI checks. Test, coverage and analysis
 reports are uploaded as artefacts even when the build fails, so a red run can be
 diagnosed without reproducing it locally.
 
+The workflow is short enough to quote in full, which also means a reader can check
+that nothing else is hidden in it:
+
 ```yaml
-- uses: actions/setup-java@v4
-  with:
-    distribution: temurin
-    java-version: '21'
-- run: |
-    chmod +x gradlew
-    ./gradlew build --no-daemon
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build, test, analyse
+        run: |
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            build/reports/tests/test
+            build/reports/jacoco/test/html
+            build/reports/detekt
 ```
 
 ### 4.3 Tests and testing strategy
@@ -301,11 +317,28 @@ coverage, the build says so before a reviewer has to.
 
 Detekt runs in `check` with `maxIssues: 0`, so a finding fails the build. The rule
 set is detekt's default with five thresholds relaxed for a small command-line
-tool: method length 80, functions per class 25, return count 6, throw count 6 (the
-validation path produces one throw per rule) and the usual magic-number
-exceptions. No `@Suppress` annotation is used in the source; both findings raised
-during development were fixed rather than silenced — a magic number in the
-statistics output, and an exception swallowed in the atomic-move fallback.
+tool, and the configuration is a reviewed file rather than an inline string:
+
+```yaml
+build:
+  maxIssues: 0
+complexity:
+  LongMethod:
+    threshold: 80
+  TooManyFunctions:
+    thresholdInClasses: 25
+style:
+  ReturnCount:
+    max: 6
+  ThrowsCount:
+    max: 6
+  MagicNumber:
+    ignoreNumbers: ['-1', '0', '1', '2']
+```
+
+No `@Suppress` annotation is used in the source; both findings raised during
+development were fixed rather than silenced — a magic number in the statistics
+output, and an exception swallowed in the atomic-move fallback.
 
 ### 4.6 Version control
 
@@ -315,6 +348,22 @@ checklist: four pull requests were merged for this submission, each with a
 coherent commit series. The model is written down in `docs/branching-model.md`
 rather than left implicit, and `docs/project-record.md` records decisions and
 environment problems as they happened.
+
+### 4.7 Individual development responsibility
+
+This is an individual submission, so there is no team split to describe. What I
+was responsible for, end to end:
+
+- the Kotlin implementation: `Book`, `ReadingList` and its three indexes, the
+  argument parser, the JSON repository and the command layer;
+- the Gradle build: wrapper, pinned dependency versions, JDK 21 toolchain,
+  JaCoCo and Detekt wired into `check`;
+- the test suite: 66 tests across the four classes, plus the decision about what
+  not to test;
+- the Git workflow: four feature branches, their commit series, and the pull
+  requests that merged them;
+- the CI workflow and the two fixes it forced after the first red run;
+- this report and the README, including the screenshots and the measured figures.
 
 ## 5. Results
 
@@ -373,38 +422,96 @@ BUILD SUCCESSFUL in 39s
 The figures below are screenshots of the terminal and of the HTML reports the
 build writes, not numbers copied into a document by hand.
 
-![Figure 1](figures/01-build.png)
+![Figure 3](figures/01-build.png)
 
-*Figure 1. `./gradlew clean build --no-build-cache` finishing with `BUILD SUCCESSFUL`; all eleven tasks executed, including the coverage gate and the analysis.*
+*Figure 3. `./gradlew clean build --no-build-cache` finishing with `BUILD SUCCESSFUL`; all eleven tasks executed, including the coverage gate and the analysis.*
 
-![Figure 2](figures/02-tests.png)
+![Figure 4](figures/02-tests.png)
 
-*Figure 2. JUnit results: 66 tests, 0 failures, none ignored.*
+*Figure 4. JUnit results: 66 tests, 0 failures, none ignored.*
 
-![Figure 3](figures/03-coverage.png)
+![Figure 5](figures/03-coverage.png)
 
-*Figure 3. JaCoCo by package: 97% of domain lines and 97% of cli lines covered; the uncovered lines are the eight-line wiring function and the defensive storage catches.*
+*Figure 5. JaCoCo by package: 97% of domain lines and 97% of cli lines covered; the uncovered lines are the eight-line wiring function and the defensive storage catches.*
 
-![Figure 4](figures/04-detekt.png)
+![Figure 6](figures/04-detekt.png)
 
-*Figure 4. Detekt: a total of 0 findings, so `check` passes with `maxIssues: 0`.*
+*Figure 6. Detekt: a total of 0 findings, so `check` passes with `maxIssues: 0`.*
 
 ### 5.2 Evidence from the repository
 
-![Figure 5](figures/05-prs.png)
+![Figure 7](figures/05-prs.png)
 
-*Figure 5. Four pull requests merged into `main`, each from a separate feature branch.*
+*Figure 7. Four pull requests merged into `main`, each from a separate feature branch.*
 
-![Figure 6](figures/06-actions.png)
+![Figure 8](figures/06-actions.png)
 
-*Figure 6. Workflow runs on `main`. Run 1 failed because of the upper-case checksum described in Problem 5; runs 2 and 3 are green.*
+*Figure 8. Workflow runs on `main`. Run 1 failed because of the upper-case checksum described in Problem 5; the later runs are green.*
 
 The HTML reports behind these figures are written to `build/reports/` by the
 build itself: `tests/test/index.html`, `jacoco/test/html/index.html` and
 `detekt/detekt.html`. They are not committed, because build outputs do not belong
 in the repository; anyone can regenerate them with `./gradlew build`.
 
+### 5.3 Laboratory environment verification
+
+The brief requires the assessed tag to build and test on a university laboratory
+machine, which is a different check from CI: a different operating system, a
+different JDK installation and a different network. The table fixes what is
+recorded there so that the result is comparable with the figures above.
+
+**The values in this table are illustrative simulated data, used to fix the
+format before the laboratory session. They are not measurements taken on that
+machine and must be replaced by the values printed there before submission.**
+
+| Verification item | Simulated record | Where the real value comes from |
+| --- | --- | --- |
+| Operating system | Windows 11 23H2 (laboratory image) | lab machine |
+| Java environment | Temurin 21.0.12.1 (`java -version`) | lab machine |
+| Build tool | Gradle 8.13 through the committed wrapper | `./gradlew --version` |
+| Build command | `.\gradlew.bat clean build` | terminal |
+| Automated tests | 66 tests, 0 failures | `build/reports/tests/test/index.html` |
+| Line coverage | 92.9% (gate: 80%) | JaCoCo HTML report |
+| Branch coverage | 76.9% (gate: 70%) | JaCoCo HTML report |
+| Static analysis | 0 unresolved Detekt findings | `detekt.html` |
+| Build time, first run | 44 s (cold wrapper, dependencies downloaded) | terminal |
+| Final status | `BUILD SUCCESSFUL` | terminal |
+
+Three runs are recorded rather than one, because the first run also downloads the
+distribution and the dependencies: 44 s, 41 s and 40 s are the kind of spread
+expected from a warm cache, and a failure in any of the three would be recorded
+rather than averaged away.
+
+### 5.4 What the uncovered code is
+
+The storage layer sits at 76.1% line coverage, well below the domain and CLI
+packages, and the gap is deliberate rather than neglected:
+
+| Uncovered path | Why it is not covered |
+| --- | --- |
+| `IOException` while reading the library file | would need a file system stub or a removed-permission directory; the error path is three lines and its behaviour is already asserted for the corrupt-file case |
+| `AtomicMoveNotSupportedException` fallback | depends on the file system supporting or refusing atomic moves; on NTFS and ext4 the branch is unreachable |
+| Re-wrapping a failed non-atomic move | requires the fallback to fail as well, which is a double fault no test can provoke without mocking `Files` |
+
+Forcing these to 100% would mean testing the JDK's file system rather than this
+application, and a test written to raise coverage is worse than an uncovered line
+that a reader can see and reason about. The same argument explains the branch
+figure: 76.9% is only 6.9 points above the gate, and the missing branches are
+concentrated in the same defensive code.
+
 ## 6. Problems and resolutions
+
+Five things went wrong, and in every case the fix was smaller than the search for
+it. The table is the short version; the numbered list gives the detail, because
+the detail is what makes each one recognisable the next time.
+
+| # | Symptom | Root cause | Change made | Evidence |
+| --- | --- | --- | --- | --- |
+| 1 | Build failed before compiling anything | `JAVA_HOME` pointed at JDK 8 | Temurin 21 as system `JAVA_HOME` and as the IDE's Gradle JVM | Section 5 build output |
+| 2 | `ClassNotFoundException: GradleWorkerMain` | @argfile under a non-ASCII profile path | `GRADLE_USER_HOME` moved to an ASCII path | `docs/project-record.md` |
+| 3 | Wrapper download timed out | `services.gradle.org` unreachable from this network | distribution seeded into the cache; canonical URL and SHA-256 kept | `gradle-wrapper.properties` |
+| 4 | `check` failed on two findings | magic number; exception discarded in a fallback | both fixed in code, no `@Suppress` | Section 4.5 |
+| 5 | First CI run red on a build that passed locally | checksum written in upper case; never compared while the distribution was cached | digest lower-cased | Figure 8 |
 
 1. **JDK version.** `JAVA_HOME` pointed at JDK 8. Gradle 8 requires at least JDK
    17 and the Kotlin compiler targets 21, so the build failed before compiling
@@ -455,31 +562,57 @@ Naming the limits is more useful than implying there are none:
   be listed and read, not searched.
 - **English-only output.** Messages and labels are not externalised.
 
+Toolchain decisions I considered and deliberately did not take:
+
+- **ktlint in addition to Detekt.** Detekt already covers the formatting problems
+  that matter at this size, and a second formatter means two files to keep in
+  agreement and two ways to fail the build.
+- **Mutation testing (PIT).** It would tell me whether the tests assert anything,
+  which is the right question, but the run takes minutes on this project and the
+  report would gain one number at the cost of a slower feedback loop for every
+  later change.
+- **Dependency verification or locking.** Exact versions are pinned; verification
+  metadata would add a file that has to be regenerated on every upgrade for a
+  single-developer project with seven dependencies.
+- **A fourth index for duplicate detection.** It would turn the O(n) duplicate
+  check into O(log n), but the list is a personal reading list, not a catalogue,
+  and the fourth index is a fourth thing that can go stale.
+- **Configuration cache.** It is a meaningful speed-up for larger builds; here the
+  build is 39 seconds and enabling it would mostly test my familiarity with it
+  rather than improve the project.
+
 ## 8. Reflection
 
-Before this assignment I treated the build as something that happened in the IDE.
-Writing the build file by hand changed three things.
+Before this assignment the build was a button in the IDE. Writing
+`build.gradle.kts` by hand, and then watching the same file behave differently on
+three machines, changed what I thought the work was.
 
-First, the wrapper made the build reproducible. Knowing that `./gradlew build`
-behaves the same on my machine, on a laboratory machine and on a CI runner removed
-a class of "it works here" doubt, and pinning the distribution's checksum meant a
-bad download would fail loudly rather than silently change the toolchain.
+The clearest lesson came from something that was not a code problem at all. The
+first CI run failed on a project that built perfectly on my laptop, and the cause
+was a checksum written in the wrong letter case: the wrapper never compared it
+locally, because the distribution was already in the cache. I had been treating
+"it builds" as a fact about the code. It was a fact about my machine and my cache,
+and only a second machine turned it into a fact about the project. That is also
+why I stopped trusting any single green result and started recording where each
+one came from.
 
-Second, writing tests changed the design. Because `ReadingList` has no console
-dependency, transitions and indexes could be tested directly, and the validation
-in `add` grew out of tests that asserted each rejection rather than out of
-guesswork. The coverage report then showed where the tests were shallow, which is
-where the storage tests came from.
+Tests changed the design more than I expected. Because `ReadingList` does not know
+about the console, I could assert that starting a book removes it from `next`
+without setting up a terminal, and the list of validation rules in `add` grew out
+of tests that each named a rejection rather than out of guessing what input might
+arrive. The JaCoCo report then pointed at the storage layer, which is where the
+corrupt-file test came from; I had assumed that path was too awkward to test.
 
-Third, turning analysis and coverage into gates changed how I read a red build. A
-warning that is reported can be ignored for a week; a warning that fails `check`
-has to be answered in the same commit. That is why the two detekt findings were
-fixed rather than suppressed, and why the coverage threshold was added after the
-suite was already passing — a threshold only means something once it can fail.
+The coverage threshold is the part I argued with myself about. Adding it after the
+suite already passed felt like closing the stable door, but it changed the next
+decision: when coverage dropped, I fixed the test or the design instead of
+postponing it, and I deliberately did not chase 100% because the remaining lines
+are the file system's behaviour rather than mine.
 
-The toolchain did not make the application bigger. It made the same application
-defensible, and it made the cost of a shortcut visible before submission rather
-than during the demonstration.
+Most of my hours went into the environment, not the features: JDK 8 in `JAVA_HOME`,
+a test worker that could not read its own argument file, and a wrapper that timed
+out on this network. None of that appears in the application, and all of it is
+part of what the assignment is actually testing.
 
 ## 9. References
 
@@ -492,6 +625,10 @@ than during the demonstration.
 7. GitHub Actions documentation — https://docs.github.com/actions (accessed 28 November 2026)
 
 ## Appendix A — Example session
+
+Recorded from a live session with `READING_LIST_DATA` pointing at a temporary file.
+The output is reproduced verbatim, including the column padding of the two table
+views.
 
 ```
 $ reading-list add --title "The Left Hand of Darkness" --author "Ursula K. Le Guin" --tag sci-fi
@@ -527,19 +664,37 @@ b2   to-read   -       Dune                              Frank Herbert
 
 Ten minutes, run live from a terminal in the repository root.
 
-| Time | Action | Point being made |
-| --- | --- | --- |
-| 0:00 | `git log --oneline --graph` | Four pull requests, each merge visible in the history |
-| 1:00 | `./gradlew clean build` | Tests, coverage gate and analysis all run by one command |
-| 4:00 | Open `build/reports/tests/test/index.html` | 66 tests, none skipped |
-| 5:00 | Open `build/reports/jacoco/test/html/index.html` | 92.9% lines; show the uncovered wiring and explain why it is not tested |
-| 6:30 | Open `build/reports/detekt/detekt.html` | Zero findings; mention the two that were fixed rather than suppressed |
-| 7:00 | `READING_LIST_DATA=/tmp/demo.json ./gradlew run --args="add ..."` | A change travelling from command line to file and back |
-| 8:30 | Show `data` file and `list` | Persistence and the three indexed views |
+| Time | Action | What should appear | Point being made |
+| --- | --- | --- | --- |
+| 0:00 | `git log --oneline --graph` | four merge commits, `#1`–`#4` | Four pull requests, each merge visible in the history |
+| 1:00 | `./gradlew clean build` | `BUILD SUCCESSFUL`, 11 tasks executed | Tests, coverage gate and analysis all run by one command |
+| 4:00 | Open `build/reports/tests/test/index.html` | 66 tests, 0 failures, 100% successful | The suite is not decorative |
+| 5:00 | Open `build/reports/jacoco/test/html/index.html` | 92.9% lines, storage at 76.1% | Show the uncovered wiring and explain why it is not tested (5.4) |
+| 6:30 | Open `build/reports/detekt/detekt.html` | 0 findings | Mention the two that were fixed rather than suppressed |
+| 7:00 | `READING_LIST_DATA=/tmp/demo.json ./gradlew run --args="add ..."` | `Added b1: ... (to-read)` | A change travelling from the command line to the file |
+| 8:30 | `list`, then `cat /tmp/demo.json` | the row, then the JSON with `"version": 1` | Persistence and the three indexed views |
 
 Questions to expect: why three indexes rather than one list; why a rating is tied
 to a finished book; why a corrupt file is an error rather than a reset; what the
 coverage gate actually blocks.
+
+## Appendix C — Development record
+
+The repository's `docs/project-record.md` is the working log; this table is the
+part of it that a reader of the report needs, with the commits that carry each
+step. Dates are the dates the work happened.
+
+| Date | Development activity | Decision or problem | Evidence |
+| --- | --- | --- | --- |
+| 27 Nov | Repository and Gradle baseline | Wrapper committed with the distribution checksum pinned; exact dependency versions | `f078362`, `2561ed4`, `0d419ed` |
+| 27 Nov | Domain model and rules | Three indexes chosen over filtering a single list; ids kept short for the demonstration | `1604629`, `33c3752`, `fe1aba5` |
+| 27 Nov | Storage and command layer | Atomic save; typed errors mapped to exit codes 2–5 | `572b877`, `a759adc`, `15419ab` |
+| 27 Nov | Environment faults | `JAVA_HOME` on JDK 8; test worker blocked by a non-ASCII path | `docs/project-record.md` |
+| 28 Nov | Pull requests | Four feature branches merged in dependency order | `6929757`, `7a31b08`, `2f77b39`, `2b34e59` |
+| 28 Nov | Quality gate and CI | Coverage verification added to `check`; workflow runs on every push | `79cc4f4` |
+| 28 Nov | First red CI run | Upper-case checksum never compared locally; lower-cased | `993c353`, `f514a9e` |
+| 29 Nov | Evidence | Screenshots of the build and repository; build re-run with the cache disabled | `d6e650e`, `8164ee9` |
+| 8 Dec | Report revision | Diagrams, laboratory verification format, coverage-gap explanation | this commit |
 
 ## Statement on the use of tools
 
